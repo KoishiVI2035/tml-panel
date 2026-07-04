@@ -2,7 +2,7 @@
 
 **tModLoader 专用服 Web 管理面板** —— 一键部署面板、一键安装 tModLoader、一键开服。
 
-A web panel purpose-built for **tModLoader dedicated servers**: one-click panel deploy, one-click tModLoader install, one-click server start. *(UI is currently Chinese-only; English i18n is on the roadmap — see the English section below.)*
+A web panel purpose-built for **tModLoader dedicated servers**: one-click panel deploy, one-click tModLoader install, one-click server start. *(Bilingual UI — English & 中文, switchable in the top bar; auto-detected from your browser.)*
 
 ## 功能
 
@@ -120,7 +120,7 @@ sudo bash deploy/install.sh
 
 The script prints the panel URL and a one-time setup token. The panel binds to `127.0.0.1` by default — access it via VPN (Tailscale/WireGuard) or a TLS reverse proxy (`PANEL_TRUST_PROXY=1`); never expose the panel port publicly. See the table above for all environment variables.
 
-**Known limitations**: single instance, bare-metal systemd only (no Docker yet), Workshop features require 32-bit x86 steamcmd (unavailable on ARM), UI text is currently Chinese (i18n planned).
+**Known limitations**: single instance, bare-metal systemd only (no Docker yet), Workshop features require 32-bit x86 steamcmd (unavailable on ARM). UI is bilingual (English/中文); server-side error messages are still Chinese-only for now.
 
 ## License
 
