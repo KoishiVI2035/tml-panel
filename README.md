@@ -4,6 +4,9 @@
 
 A web panel purpose-built for **tModLoader dedicated servers**: one-click panel deploy, one-click tModLoader install, one-click server start. *(Bilingual UI — English & 中文, switchable in the top bar; auto-detected from your browser.)*
 
+> 📖 **图文部署教程（含每一步截图）**：[从零开一个 tModLoader 服务器 · koishivi.xyz](https://koishivi.xyz/blog/02-tml-panel-tmodloader-deploy)
+> **Step-by-step tutorial with screenshots** → [koishivi.xyz](https://koishivi.xyz/blog/02-tml-panel-tmodloader-deploy)
+
 ## 功能
 
 - **一键安装 tModLoader 服务端**：安装向导自动完成 下载本体(GitHub release) → 生成 serverconfig → 注册 systemd 服务 → 首次启动(自动装 .NET、自动生成世界)，可选装 steamcmd
