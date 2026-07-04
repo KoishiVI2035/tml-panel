@@ -1,0 +1,22 @@
+{
+  "name": "tml-panel",
+  "version": "0.1.0",
+  "description": "Web panel for tModLoader dedicated servers: one-click install, workshop mod management, world backups / tModLoader 专用服 Web 面板：一键装服、工坊模组管理、世界备份",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/KoishiVI2035/tml-panel.git" },
+  "homepage": "https://github.com/KoishiVI2035/tml-panel#readme",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "build:web": "cd web && npm run build"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "express-session": "^1.18.1",
+    "bcryptjs": "^2.4.3",
+    "busboy": "^1.6.0"
+  }
+}

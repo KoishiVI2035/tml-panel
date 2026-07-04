@@ -1,0 +1,24 @@
+# 冒烟 CI: 后端语法检查 + 前端构建, 防止 PR 弄坏基本可用性
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Backend syntax check
+        run: node --check server.js
+      - name: Frontend build (含 tsc 类型检查)
+        working-directory: web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+      - name: Bash script syntax
+        run: bash -n deploy/install.sh
