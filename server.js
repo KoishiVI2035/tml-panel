@@ -89,6 +89,15 @@ app.use(session({
   cookie: { httpOnly: true, sameSite: 'lax', secure: process.env.PANEL_TRUST_PROXY === '1' ? 'auto' : false, maxAge: 7 * 24 * 3600 * 1000 },
 }));
 
+// ---------- i18n: 前端经 X-Lang 头带来语言, 据此本地化 API 返回的错误文案 ----------
+// 缺省按区域(cn→zh, intl→en)。用法: T(req.lang, '中文', 'English'); 异步任务里先 const lang = req.lang 再 T(lang, ...)
+app.use((req, res, next) => {
+  const h = String(req.headers['x-lang'] || '').toLowerCase();
+  req.lang = h === 'en' ? 'en' : h === 'zh' ? 'zh' : (REGION === 'cn' ? 'zh' : 'en');
+  next();
+});
+function T(lang, zh, en) { return lang === 'en' ? en : zh; }
+
 // ---------- 登录限流: 每 IP 每分钟最多 8 次(内存计数, 定期清理防泄漏) ----------
 const loginHits = new Map();
 function loginRateLimited(ip) {
@@ -160,14 +169,14 @@ app.get('/api/state', (req, res) => {
 app.post('/api/setup', (req, res) => {
   if (config.passHash) return res.status(403).json({ error: 'already set' });
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  if (loginRateLimited(ip)) return res.status(429).json({ error: '尝试过多, 稍后再试' }); // 防 setup token 爆破
+  if (loginRateLimited(ip)) return res.status(429).json({ error: T(req.lang, '尝试过多, 稍后再试', 'Too many attempts, please try again later') }); // 防 setup token 爆破
   const tok = currentSetupToken();
   const given = String((req.body && req.body.token) || '');
   // 定长 + timingSafeEqual, 避免长度/时序侧信道
   const ok = !tok || (given.length === tok.length && crypto.timingSafeEqual(Buffer.from(given), Buffer.from(tok)));
-  if (!ok) return res.status(403).json({ error: 'setup token 不正确(见安装脚本输出或面板启动日志)' });
+  if (!ok) return res.status(403).json({ error: T(req.lang, 'setup token 不正确(见安装脚本输出或面板启动日志)', 'Invalid setup token (see the install script output or the panel startup log)') });
   const pw = (req.body && req.body.password) || '';
-  if (typeof pw !== 'string' || pw.length < 8) return res.status(400).json({ error: '密码至少 8 位' });
+  if (typeof pw !== 'string' || pw.length < 8) return res.status(400).json({ error: T(req.lang, '密码至少 8 位', 'Password must be at least 8 characters') });
   config.passHash = bcrypt.hashSync(pw, 12);
   delete config.setupToken; // 一次性, 用后即焚
   saveConfig(config);
@@ -177,9 +186,9 @@ app.post('/api/setup', (req, res) => {
 
 app.post('/api/login', (req, res) => {
   const ip = req.ip || req.socket.remoteAddress || 'unknown'; // req.ip 尊重 trust proxy
-  if (loginRateLimited(ip)) return res.status(429).json({ error: '尝试过多, 稍后再试' });
+  if (loginRateLimited(ip)) return res.status(429).json({ error: T(req.lang, '尝试过多, 稍后再试', 'Too many attempts, please try again later') });
   const pw = (req.body && req.body.password) || '';
-  if (!config.passHash || !bcrypt.compareSync(pw, config.passHash)) return res.status(401).json({ error: '密码错误' });
+  if (!config.passHash || !bcrypt.compareSync(pw, config.passHash)) return res.status(401).json({ error: T(req.lang, '密码错误', 'Incorrect password') });
   req.session.authed = true; req.session.csrf = crypto.randomBytes(24).toString('hex');
   res.json({ ok: true, csrf: req.session.csrf });
 });
@@ -253,8 +262,8 @@ app.post('/api/tmod/config', requireAuth, checkCsrf, async (req, res) => {
   const cfg = req.body && req.body.config;
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return res.status(400).json({ error: 'bad config' });
   for (const k of Object.keys(cfg)) {
-    if (!/^[A-Za-z0-9_]+$/.test(k)) return res.status(400).json({ error: '非法键名: ' + k });
-    if (typeof cfg[k] !== 'string' || cfg[k].includes('\n')) return res.status(400).json({ error: '非法值: ' + k });
+    if (!/^[A-Za-z0-9_]+$/.test(k)) return res.status(400).json({ error: T(req.lang, '非法键名: ' + k, 'Invalid key name: ' + k) });
+    if (typeof cfg[k] !== 'string' || cfg[k].includes('\n')) return res.status(400).json({ error: T(req.lang, '非法值: ' + k, 'Invalid value: ' + k) });
   }
   try {
     try { await fsp.copyFile(SERVERCONFIG, SERVERCONFIG + '.bak'); } catch { /* 首次无备份 */ }
@@ -281,8 +290,8 @@ async function activeWorldFile() {
   try { return (await fsp.readdir(WORLDS_DIR)).filter(n => n.endsWith('.wld'))[0] || null; } catch { return null; }
 }
 // 备份一个世界(.wld + 同名 .twld 打包成 tar.gz), 并按保留上限清理
-async function backupWorld(wldName) {
-  if (!wldName || !wldName.endsWith('.wld') || wldName.includes('/') || wldName.includes('..')) throw new Error('非法世界名');
+async function backupWorld(wldName, lang = 'zh') {
+  if (!wldName || !wldName.endsWith('.wld') || wldName.includes('/') || wldName.includes('..')) throw new Error(T(lang, '非法世界名', 'Invalid world name'));
   const base = wldName.slice(0, -4);
   const files = [wldName];
   if (fs.existsSync(path.join(WORLDS_DIR, base + '.twld'))) files.push(base + '.twld'); // tModLoader 附加数据
@@ -347,30 +356,30 @@ app.get('/api/tmod/world/backups', requireAuth, async (req, res) => {
 app.post('/api/tmod/world/backup', requireAuth, checkCsrf, async (req, res) => {
   try {
     const w = (req.body && req.body.world) || await activeWorldFile();
-    if (!w) return res.status(400).json({ error: '没有可备份的世界' });
-    const file = await backupWorld(w);
+    if (!w) return res.status(400).json({ error: T(req.lang, '没有可备份的世界', 'No world available to back up') });
+    const file = await backupWorld(w, req.lang);
     res.json({ ok: true, file });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // 恢复备份(服务器须先停; 恢复前先给当前留底)
 app.post('/api/tmod/world/restore', requireAuth, checkCsrf, async (req, res) => {
   const abs = resolveBackup(req.body && req.body.file);
-  if (!abs || !fs.existsSync(abs)) return res.status(400).json({ error: '备份不存在' });
+  if (!abs || !fs.existsSync(abs)) return res.status(400).json({ error: T(req.lang, '备份不存在', 'Backup not found') });
   const active = await new Promise(r => execFile('systemctl', ['is-active', TMOD_SERVICE], (e, o) => r((o || '').trim())));
-  if (active === 'active') return res.status(409).json({ error: '请先停止服务器再恢复存档' });
+  if (active === 'active') return res.status(409).json({ error: T(req.lang, '请先停止服务器再恢复存档', 'Stop the server before restoring a save') });
   try {
     // 安全: 备份可能是用户经文件管理上传的任意 tar.gz —— 解压前扫描, 拒绝符号/硬链接/绝对路径/穿越成员(防 root 解压越狱写盘)
     const listing = await execP('tar', ['-tvzf', abs], { timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
-    if (listing.e) throw new Error('无法读取备份内容');
+    if (listing.e) throw new Error(T(req.lang, '无法读取备份内容', 'Unable to read backup contents'));
     for (const line of listing.out.split('\n')) {
       if (!line.trim()) continue;
       const type = line[0];                         // tar -tv 首字符: '-'普通 'd'目录 'l'软链 'h'硬链
-      if (type === 'l' || type === 'h') throw new Error('备份含链接成员, 出于安全已拒绝恢复');
+      if (type === 'l' || type === 'h') throw new Error(T(req.lang, '备份含链接成员, 出于安全已拒绝恢复', 'Backup contains link members; restore refused for security reasons'));
       const nm = (line.split(/\s+/).slice(5).join(' ') || '').split(' -> ')[0];
-      if (nm.startsWith('/') || nm.split('/').includes('..')) throw new Error('备份含非法路径成员, 已拒绝恢复');
+      if (nm.startsWith('/') || nm.split('/').includes('..')) throw new Error(T(req.lang, '备份含非法路径成员, 已拒绝恢复', 'Backup contains illegal path members; restore refused'));
     }
     const base = req.body.file.split('/')[0];
-    if (fs.existsSync(path.join(WORLDS_DIR, base + '.wld'))) await backupWorld(base + '.wld'); // 恢复前留底
+    if (fs.existsSync(path.join(WORLDS_DIR, base + '.wld'))) await backupWorld(base + '.wld', req.lang); // 恢复前留底
     await new Promise((resolve, reject) => execFile('tar', ['-xzf', abs, '-C', WORLDS_DIR, '--no-same-owner', '--no-overwrite-dir'], { timeout: 120000 }, e => e ? reject(e) : resolve()));
     res.json({ ok: true });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -378,7 +387,7 @@ app.post('/api/tmod/world/restore', requireAuth, checkCsrf, async (req, res) => 
 // 删除备份
 app.post('/api/tmod/world/backup/delete', requireAuth, checkCsrf, async (req, res) => {
   const abs = resolveBackup(req.body && req.body.file);
-  if (!abs) return res.status(400).json({ error: '非法文件' });
+  if (!abs) return res.status(400).json({ error: T(req.lang, '非法文件', 'Invalid file') });
   try { await fsp.rm(abs, { force: true }); res.json({ ok: true }); } catch (e) { res.status(500).json({ error: e.message }); }
 });
 // 下载备份
@@ -608,8 +617,8 @@ app.post('/api/profiles/delete', requireAuth, checkCsrf, (req, res) => {
 // 应用档案 -> 写 serverconfig.txt + enabled.json(均先备份 .bak), 可选重启 tmod
 app.post('/api/profiles/apply', requireAuth, checkCsrf, async (req, res) => {
   const p = loadProfiles().find(x => x.id === (req.body && req.body.id));
-  if (!p) return res.status(404).json({ error: '未找到档案' });
-  for (const k of Object.keys(p.config)) if (!/^[A-Za-z0-9_]+$/.test(k)) return res.status(400).json({ error: '非法键名' });
+  if (!p) return res.status(404).json({ error: T(req.lang, '未找到档案', 'Profile not found') });
+  for (const k of Object.keys(p.config)) if (!/^[A-Za-z0-9_]+$/.test(k)) return res.status(400).json({ error: T(req.lang, '非法键名', 'Invalid key name') });
   try {
     try { await fsp.copyFile(SERVERCONFIG, SERVERCONFIG + '.bak'); } catch { /* 首次无备份 */ }
     await fsp.writeFile(SERVERCONFIG, serializeServerConfig(p.config), 'utf8');
@@ -652,7 +661,7 @@ app.post('/api/modpresets/delete', requireAuth, checkCsrf, (req, res) => {
 // 保存 key(只写不回显, 仅存后端)
 app.post('/api/settings/steamkey', requireAuth, checkCsrf, (req, res) => {
   const key = ((req.body && req.body.key) || '').trim();
-  if (!/^[A-Fa-f0-9]{32}$/.test(key)) return res.status(400).json({ error: 'key 应为 32 位十六进制' });
+  if (!/^[A-Fa-f0-9]{32}$/.test(key)) return res.status(400).json({ error: T(req.lang, 'key 应为 32 位十六进制', 'Key must be 32 hexadecimal characters') });
   config.steamApiKey = key; saveConfig(config);
   res.json({ ok: true });
 });
@@ -660,7 +669,7 @@ app.post('/api/settings/steamkey', requireAuth, checkCsrf, (req, res) => {
 // ============ 工坊安装: 搜索(QueryFiles) + 匿名下载(steamcmd) ============
 // 搜索工坊 mod(代理 Steam Web API; 有名字按相关度 query_type=12, 空则按热度 9)
 app.get('/api/workshop/search', requireAuth, async (req, res) => {
-  if (!config.steamApiKey) return res.status(400).json({ error: '未配置 Steam API Key' });
+  if (!config.steamApiKey) return res.status(400).json({ error: T(req.lang, '未配置 Steam API Key', 'Steam API Key not configured') });
   const q = String(req.query.q || '').slice(0, 100);
   const cursor = String(req.query.cursor || '*').slice(0, 300);
   const params = new URLSearchParams({
@@ -671,15 +680,15 @@ app.get('/api/workshop/search', requireAuth, async (req, res) => {
     const ac = new AbortController(); const to = setTimeout(() => ac.abort(), 12000);
     const r = await fetch(STEAM_API_BASE + '/IPublishedFileService/QueryFiles/v1/?' + params.toString(), { signal: ac.signal });
     clearTimeout(to);
-    if (!r.ok) return res.status(502).json({ error: 'Steam API ' + r.status + (r.status === 403 ? '（key 无效?）' : '') });
+    if (!r.ok) return res.status(502).json({ error: T(req.lang, 'Steam API ' + r.status + (r.status === 403 ? '（key 无效?）' : ''), 'Steam API ' + r.status + (r.status === 403 ? ' (invalid key?)' : '')) });
     const data = await r.json();
     const resp = (data && data.response) || {};
     const items = (resp.publishedfiledetails || []).filter(x => x && x.publishedfileid).map(x => ({
-      id: x.publishedfileid, title: x.title || '(无题)', desc: x.short_description || '',
+      id: x.publishedfileid, title: x.title || T(req.lang, '(无题)', '(untitled)'), desc: x.short_description || '',
       preview: x.preview_url || '', subs: x.lifetime_subscriptions || 0, updated: x.time_updated || 0,
     }));
     res.json({ items, next_cursor: resp.next_cursor || null, total: resp.total || items.length });
-  } catch (e) { res.status(502).json({ error: 'Steam API 调用失败: ' + (e.name === 'AbortError' ? '超时' : e.message) }); }
+  } catch (e) { res.status(502).json({ error: T(req.lang, 'Steam API 调用失败: ' + (e.name === 'AbortError' ? '超时' : e.message), 'Steam API call failed: ' + (e.name === 'AbortError' ? 'timeout' : e.message)) }); }
 });
 
 // --- 下载工坊 mod: 异步任务串行队列 ---
@@ -688,15 +697,15 @@ let wsChain = Promise.resolve();
 // 数值版本比较(如 2026.4.1)
 function verCmp(a, b) { const pa = a.split('.').map(Number), pb = b.split('.').map(Number); for (let i = 0; i < Math.max(pa.length, pb.length); i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x !== y) return x - y; } return 0; }
 // 下载后(方式A): 解析工坊目录 .tmod 取内部名/版本/前置, 登记 installed.json + 归档(不复制到 Mods)
-async function registerDownloaded(id) {
+async function registerDownloaded(id, lang = 'zh') {
   const base = path.join(WORKSHOP_DIR, id);
   const subs = (await fsp.readdir(base, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name);
   const vers = subs.filter(s => /^[0-9]{4}\./.test(s)).sort(verCmp);
   const chosen = vers[vers.length - 1] || subs[0];
-  if (!chosen) throw new Error('未找到下载内容');
+  if (!chosen) throw new Error(T(lang, '未找到下载内容', 'Downloaded content not found'));
   const dir = path.join(base, chosen);
   const tmods = (await fsp.readdir(dir)).filter(f => f.endsWith('.tmod'));
-  if (!tmods.length) throw new Error('版本目录内无 .tmod');
+  if (!tmods.length) throw new Error(T(lang, '版本目录内无 .tmod', 'No .tmod file in the version directory'));
   const tmod = tmods[0]; const name = tmod.slice(0, -5);
   const meta = await readTmodMeta(path.join(dir, tmod), name);
   const inst = loadInstalled(); inst[name] = id; fs.writeFileSync(INSTALLED_JSON, JSON.stringify(inst, null, 2));
@@ -745,8 +754,9 @@ async function installedNames() {
 
 // 提交下载(校验纯数字 id), 立即返回 taskId; 方式A 登记 + 自动补前置(递归)
 app.post('/api/workshop/download', requireAuth, checkCsrf, (req, res) => {
+  const lang = req.lang;
   const id = String((req.body && req.body.id) || '');
-  if (!/^[0-9]{1,20}$/.test(id)) return res.status(400).json({ error: 'id 必须是纯数字工坊ID' });
+  if (!/^[0-9]{1,20}$/.test(id)) return res.status(400).json({ error: T(lang, 'id 必须是纯数字工坊ID', 'id must be a numeric Workshop ID') });
   const autodeps = (req.body && req.body.autodeps) !== false;
   const taskId = crypto.randomBytes(8).toString('hex');
   wsTasks.set(taskId, { id, state: 'queued', error: null, mod: null, installed: [], unresolved: [] });
@@ -760,16 +770,16 @@ app.post('/api/workshop/download', requireAuth, checkCsrf, (req, res) => {
       if (seen.has(cur)) continue; seen.add(cur);
       t.progress = { pct: 0, done: 0, total: 0, id: cur };
       const ok = await steamcmdDownload(cur, p => { t.progress = { ...p, id: cur }; });
-      if (!ok) { if (cur === id) { t.state = 'failed'; t.error = 'steamcmd 下载失败'; return; } t.unresolved.push('下载失败:' + cur); continue; }
+      if (!ok) { if (cur === id) { t.state = 'failed'; t.error = T(lang, 'steamcmd 下载失败', 'steamcmd download failed'); return; } t.unresolved.push(T(lang, '下载失败:' + cur, 'Download failed: ' + cur)); continue; }
       let info;
-      try { info = await registerDownloaded(cur); } catch (e) { if (cur === id) { t.state = 'failed'; t.error = e.message; return; } continue; }
+      try { info = await registerDownloaded(cur, lang); } catch (e) { if (cur === id) { t.state = 'failed'; t.error = e.message; return; } continue; }
       t.installed.push(info.displayName || info.name); have.add(info.name); tmodCache.clear();
       if (autodeps && depth < 4) {
         for (const dep of info.deps) {
           if (have.has(dep)) continue;
           const depId = await searchWorkshopId(dep);
           if (depId) queue.push({ id: depId, depth: depth + 1 });
-          else t.unresolved.push(dep + (config.steamApiKey ? '(未搜到)' : '(需配Key才能自动补)'));
+          else t.unresolved.push(dep + (config.steamApiKey ? T(lang, '(未搜到)', ' (not found)') : T(lang, '(需配Key才能自动补)', ' (Steam API Key required for auto-resolve)')));
         }
       }
     }
@@ -781,7 +791,7 @@ app.post('/api/workshop/download', requireAuth, checkCsrf, (req, res) => {
 // 轮询任务状态
 app.get('/api/workshop/task/:id', requireAuth, (req, res) => {
   const t = wsTasks.get(req.params.id);
-  if (!t) return res.status(404).json({ error: '任务不存在' });
+  if (!t) return res.status(404).json({ error: T(req.lang, '任务不存在', 'Task not found') });
   res.json(t);
 });
 
@@ -821,11 +831,11 @@ app.get('/api/workshop/updates', requireAuth, async (req, res) => {
       return { mod, id: String(id), localTime: lt, remoteTime: rt, hasUpdate: rt > 0 && lt > 0 && rt > lt };
     });
     res.json({ updates });
-  } catch (e) { res.status(502).json({ error: '检查更新失败: ' + (e.name === 'AbortError' ? '超时' : e.message) }); }
+  } catch (e) { res.status(502).json({ error: T(req.lang, '检查更新失败: ' + (e.name === 'AbortError' ? '超时' : e.message), 'Update check failed: ' + (e.name === 'AbortError' ? 'timeout' : e.message)) }); }
 });
 // 归档某 mod 当前工坊版本
-async function archiveCurrent(modName) {
-  const dir = await workshopActiveDir(modName);
+async function archiveCurrent(modName, lang = 'zh') {
+  const dir = await workshopActiveDir(modName, lang);
   const tmods = (await fsp.readdir(dir)).filter(f => f.endsWith('.tmod'));
   const t = tmods.find(f => f.slice(0, -5) === modName) || tmods[0];
   if (!t) return null;
@@ -867,17 +877,18 @@ async function healthCheck(rounds = 15) {
   return false;
 }
 // 回滚: 把归档版本放回工坊子目录
-async function restoreArchived(modName, version) {
+async function restoreArchived(modName, version, lang = 'zh') {
   const src = path.join(MODVERSIONS_DIR, modName, version + '.tmod');
   if (!fs.existsSync(src)) return;
-  const dir = await workshopActiveDir(modName);
+  const dir = await workshopActiveDir(modName, lang);
   await fsp.copyFile(src, path.join(dir, modName + '.tmod'));
 }
 // 一键更新(异步): 逐个 归档旧→下载新→归档新→(可选)重启+健康检查→失败回滚
 app.post('/api/workshop/update', requireAuth, checkCsrf, (req, res) => {
+  const lang = req.lang;
   const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.filter(x => /^[0-9]{1,20}$/.test(String(x))).map(String) : [];
   const restart = !!(req.body && req.body.restart);
-  if (!ids.length) return res.status(400).json({ error: '无有效 id' });
+  if (!ids.length) return res.status(400).json({ error: T(lang, '无有效 id', 'No valid id') });
   const id2name = {}; for (const [n, i] of Object.entries(loadInstalled())) id2name[String(i)] = n;
   const taskId = crypto.randomBytes(8).toString('hex');
   const task = { kind: 'update', state: 'queued', items: ids.map(id => ({ id, mod: id2name[id] || id, step: 'queued', prevVersion: null, ok: null, err: null })), error: null };
@@ -885,14 +896,14 @@ app.post('/api/workshop/update', requireAuth, checkCsrf, (req, res) => {
   wsChain = wsChain.then(async () => {
     task.state = 'running';
     for (const it of task.items) {
-      const mod = id2name[it.id]; if (!mod) { it.ok = false; it.err = '未知mod'; continue; }
+      const mod = id2name[it.id]; if (!mod) { it.ok = false; it.err = T(lang, '未知mod', 'Unknown mod'); continue; }
       try {
-        it.step = 'archiving'; it.prevVersion = await archiveCurrent(mod);
+        it.step = 'archiving'; it.prevVersion = await archiveCurrent(mod, lang);
         it.step = 'downloading'; it.progress = { pct: 0, done: 0, total: 0 };
         const ok = await steamcmdDownload(it.id, p => { it.progress = p; });
         it.progress = null;
-        if (!ok) { it.ok = false; it.err = '下载失败'; continue; }
-        tmodCache.clear(); it.step = 'archiving-new'; await archiveCurrent(mod); await pruneArchive(mod, 3);
+        if (!ok) { it.ok = false; it.err = T(lang, '下载失败', 'Download failed'); continue; }
+        tmodCache.clear(); it.step = 'archiving-new'; await archiveCurrent(mod, lang); await pruneArchive(mod, 3);
         it.ok = true; it.step = 'done';
       } catch (e) { it.ok = false; it.err = e.message; }
     }
@@ -902,9 +913,9 @@ app.post('/api/workshop/update', requireAuth, checkCsrf, (req, res) => {
       task.state = 'healthcheck';
       if (!(await healthCheck(75))) { // 5分钟窗口: 大 mod 加载慢, 避免误判回滚
         task.state = 'rolling-back';
-        for (const it of task.items) if (it.ok && it.prevVersion) { try { await restoreArchived(it.mod, it.prevVersion); } catch { /* ignore */ } }
+        for (const it of task.items) if (it.ok && it.prevVersion) { try { await restoreArchived(it.mod, it.prevVersion, lang); } catch { /* ignore */ } }
         await new Promise(r => execFile('systemctl', ['restart', TMOD_SERVICE], { timeout: 120000 }, () => r()));
-        task.error = '更新后启动异常, 已自动回滚到更新前版本'; task.state = 'rolled-back'; return;
+        task.error = T(lang, '更新后启动异常, 已自动回滚到更新前版本', 'Startup failed after update; automatically rolled back to the pre-update version'); task.state = 'rolled-back'; return;
       }
     }
     task.state = 'done';
@@ -943,7 +954,7 @@ async function getLocalTmlVersion() {
 }
 
 // 取 GitHub 最新 release(直连 api 优先, 失败走镜像; api 请求小, 直连通常可用); 返回 {tag,name,publishedAt,size}
-async function fetchLatestRelease() {
+async function fetchLatestRelease(lang = 'zh') {
   const custom = String(config.ghProxy || process.env.TML_GH_PROXY || '').replace(/\/+$/, '');
   const mirrors = ['https://gh-proxy.com', 'https://ghfast.top'].filter(m => m !== custom);
   const urls = [...(custom ? [custom + '/' + TML_RELEASE_LATEST] : []), TML_RELEASE_LATEST, ...mirrors.map(m => m + '/' + TML_RELEASE_LATEST)];
@@ -958,12 +969,12 @@ async function fetchLatestRelease() {
       return { tag: d.tag_name, name: d.name, publishedAt: d.published_at, size: asset ? asset.size : 0 };
     } catch (e) { lastErr = e; } finally { clearTimeout(to); }
   }
-  throw new Error('获取最新版本失败: ' + (lastErr ? (lastErr.name === 'AbortError' ? '超时' : lastErr.message) : ''));
+  throw new Error(T(lang, '获取最新版本失败: ' + (lastErr ? (lastErr.name === 'AbortError' ? '超时' : lastErr.message) : ''), 'Failed to fetch the latest version: ' + (lastErr ? (lastErr.name === 'AbortError' ? 'timeout' : lastErr.message) : '')));
 }
 
 // fetch 流式下载到文件(pipeline 处理背压/错误 + 停滞超时 + 进度回调)
 // 只用"停滞超时"(默认 90s 无新数据即判死链); 不设固定总时长上限, 以免慢但持续推进的大文件被误杀。
-async function fetchToFile(url, dest, onProgress) {
+async function fetchToFile(url, dest, onProgress, lang = 'zh') {
   const STALL_MS = 90 * 1000;
   const ac = new AbortController();
   let stall = setTimeout(() => ac.abort(), STALL_MS);
@@ -984,7 +995,7 @@ async function fetchToFile(url, dest, onProgress) {
       }
     }
     await streamPipeline(gen(), fs.createWriteStream(dest), { signal: ac.signal });
-    if (total && done < total) throw new Error('下载不完整');
+    if (total && done < total) throw new Error(T(lang, '下载不完整', 'Incomplete download'));
   } finally { clearTimeout(stall); }
 }
 
@@ -1002,39 +1013,39 @@ async function getAssetSize(tag) {
 }
 
 // unzip -t 校验 zip 完整性
-function verifyZip(file) {
-  return new Promise((res, rej) => execFile('unzip', ['-tqq', file], { timeout: 60000, maxBuffer: 16 * 1024 * 1024 }, e => e ? rej(new Error('zip 校验失败')) : res()));
+function verifyZip(file, lang = 'zh') {
+  return new Promise((res, rej) => execFile('unzip', ['-tqq', file], { timeout: 60000, maxBuffer: 16 * 1024 * 1024 }, e => e ? rej(new Error(T(lang, 'zip 校验失败', 'zip verification failed'))) : res()));
 }
 // 依次尝试候选源下载 tModLoader.zip, 校验(zip 完整性 + 与 GitHub 官方资产字节数比对), 返回成功用的 URL
 // 字节数比对是防"cn 区域优先走的第三方镜像被投毒/篡改"的最低保障: 期望大小直连 GitHub API 获取, 内容大小对不上即拒绝。
-async function downloadTmlZip(tag, dest, onProgress) {
+async function downloadTmlZip(tag, dest, onProgress, lang = 'zh') {
   const rel = `/tModLoader/tModLoader/releases/download/${tag}/tModLoader.zip`;
   const expectedSize = await getAssetSize(tag); // 0 表示取不到期望值(降级为仅完整性校验)
   let lastErr;
   for (const url of ghDownloadUrls(rel)) {
     try {
-      await fetchToFile(url, dest, onProgress);
-      await verifyZip(dest);
+      await fetchToFile(url, dest, onProgress, lang);
+      await verifyZip(dest, lang);
       if (expectedSize > 0) {
         const st = await fsp.stat(dest);
-        if (st.size !== expectedSize) throw new Error(`文件大小与官方不符(${st.size}≠${expectedSize}), 疑似镜像被篡改, 已拒绝`);
+        if (st.size !== expectedSize) throw new Error(T(lang, `文件大小与官方不符(${st.size}≠${expectedSize}), 疑似镜像被篡改, 已拒绝`, `File size does not match the official release (${st.size}≠${expectedSize}); the mirror may be tampered with, refused`));
       }
       return url;
     } catch (e) { lastErr = e; await fsp.rm(dest, { force: true }).catch(() => {}); }
   }
-  throw new Error('下载失败(所有源都不可用或校验不过): ' + (lastErr ? lastErr.message : ''));
+  throw new Error(T(lang, '下载失败(所有源都不可用或校验不过): ' + (lastErr ? lastErr.message : ''), 'Download failed (all sources unavailable or verification failed): ' + (lastErr ? lastErr.message : '')));
 }
 
 // systemctl 动作(Promise 包装)
-function sysctl(action) {
-  return new Promise((res, rej) => execFile('systemctl', [action, TMOD_SERVICE], { timeout: 120000 }, e => e ? rej(new Error('systemctl ' + action + ' 失败')) : res()));
+function sysctl(action, lang = 'zh') {
+  return new Promise((res, rej) => execFile('systemctl', [action, TMOD_SERVICE], { timeout: 120000 }, e => e ? rej(new Error(T(lang, 'systemctl ' + action + ' 失败', 'systemctl ' + action + ' failed'))) : res()));
 }
 // 时间戳 YYYYMMDD-HHMM(备份文件名用)
 function tsStamp() { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; }
 // 备份/回滚本体(排除 mods 与日志, 便于快速回滚); 覆盖解压新版
-function backupBody(dest) { return new Promise((res, rej) => execFile('tar', ['czf', dest, '--exclude=./steamapps', '--exclude=./tModLoader-Logs', '-C', TML_SERVER_DIR, '.'], { timeout: 300000 }, e => e ? rej(new Error('本体备份失败')) : res())); }
-function restoreBody(bak) { return new Promise((res, rej) => execFile('tar', ['xzf', bak, '-C', TML_SERVER_DIR], { timeout: 300000 }, e => e ? rej(new Error('本体回滚失败')) : res())); }
-function extractZip(zip, dir) { return new Promise((res, rej) => execFile('unzip', ['-oq', zip, '-d', dir], { timeout: 300000, maxBuffer: 32 * 1024 * 1024 }, e => e ? rej(new Error('解压失败')) : res())); }
+function backupBody(dest, lang = 'zh') { return new Promise((res, rej) => execFile('tar', ['czf', dest, '--exclude=./steamapps', '--exclude=./tModLoader-Logs', '-C', TML_SERVER_DIR, '.'], { timeout: 300000 }, e => e ? rej(new Error(T(lang, '本体备份失败', 'Engine backup failed'))) : res())); }
+function restoreBody(bak, lang = 'zh') { return new Promise((res, rej) => execFile('tar', ['xzf', bak, '-C', TML_SERVER_DIR], { timeout: 300000 }, e => e ? rej(new Error(T(lang, '本体回滚失败', 'Engine rollback failed'))) : res())); }
+function extractZip(zip, dir, lang = 'zh') { return new Promise((res, rej) => execFile('unzip', ['-oq', zip, '-d', dir], { timeout: 300000, maxBuffer: 32 * 1024 * 1024 }, e => e ? rej(new Error(T(lang, '解压失败', 'Extraction failed'))) : res())); }
 // 只保留最新 keep 份本体备份(文件名含时间戳, 字典序≈时间序)
 async function pruneBodyBackups(keep) {
   try {
@@ -1047,56 +1058,57 @@ async function pruneBodyBackups(keep) {
 app.get('/api/tmod/body/version', requireAuth, async (req, res) => {
   const local = await getLocalTmlVersion();
   let latest = null, error = null;
-  try { latest = await fetchLatestRelease(); } catch (e) { error = e.message; }
+  try { latest = await fetchLatestRelease(req.lang); } catch (e) { error = e.message; }
   const hasUpdate = !!(latest && latest.tag) && (!local || verCmp(normVer(latest.tag), normVer(local)) > 0);
   res.json({ local: local || null, latest, hasUpdate, error });
 });
 
 // 一键升级本体(异步任务, 复用 wsTasks/轮询 /api/workshop/task/:id): 先下载(在线)→停服→覆盖→重启→健康检查→失败回滚
 app.post('/api/tmod/body/update', requireAuth, checkCsrf, (req, res) => {
+  const lang = req.lang;
   const reqTag = req.body && req.body.version ? String(req.body.version) : '';
   if (reqTag && !/^v?[0-9]{4}\.[0-9]{1,2}\.[0-9]+(\.[0-9]+)?$/.test(reqTag)) return res.status(400).json({ error: 'bad version' });
   const taskId = crypto.randomBytes(8).toString('hex');
   const task = { taskId, kind: 'body', state: 'queued', error: null, from: null, to: null, mirror: null, progress: null };
   if (!fs.existsSync(path.join(TML_SERVER_DIR, 'tModLoader.dll')))
-    return res.status(400).json({ error: '尚未安装 tModLoader, 请先用安装向导' });
+    return res.status(400).json({ error: T(lang, '尚未安装 tModLoader, 请先用安装向导', 'tModLoader is not installed yet; please use the install wizard first') });
   wsTasks.set(taskId, task);
   let stopped = false, bak = null, local = '';
   wsChain = wsChain.then(async () => {
     task.state = 'running';
     // 1) 目标版本(未指定则取最新)
     local = await getLocalTmlVersion();
-    let tag = reqTag || (await fetchLatestRelease()).tag;
-    task.from = local || '未知'; task.to = tag;
+    let tag = reqTag || (await fetchLatestRelease(lang)).tag;
+    task.from = local || T(lang, '未知', 'unknown'); task.to = tag;
     if (local && normVer(local) === normVer(tag)) { task.state = 'up-to-date'; return; }
     // 2) 下载(服务器保持在线, 尽量缩短停机)
     task.state = 'downloading'; task.progress = { pct: 0, done: 0, total: 0 };
     const tmpZip = path.join(os.tmpdir(), `tModLoader-${taskId}.zip`);
-    task.mirror = await downloadTmlZip(tag, tmpZip, p => { task.progress = p; });
+    task.mirror = await downloadTmlZip(tag, tmpZip, p => { task.progress = p; }, lang);
     task.progress = null;
     // 3) 备份本体(仍在线, 只读文件)
     task.state = 'backing-up';
     bak = path.join(TMOD_DIR, `server-bak-${tsStamp()}.tgz`);
-    await backupBody(bak); await pruneBodyBackups(3);
+    await backupBody(bak, lang); await pruneBodyBackups(3);
     // 4) 停服(先备份世界)
     task.state = 'stopping';
     try { await maybeBackupWorld(); } catch { /* 备份失败不阻塞停服 */ }
-    await sysctl('stop'); stopped = true;
+    await sysctl('stop', lang); stopped = true;
     // 5) 覆盖解压 + 写 .ver
     task.state = 'extracting';
-    await extractZip(tmpZip, TML_SERVER_DIR);
+    await extractZip(tmpZip, TML_SERVER_DIR, lang);
     await fsp.writeFile(TML_VER_FILE, tag + '\n');
     await fsp.rm(tmpZip, { force: true }).catch(() => {});
     // 6) 启动 + 健康检查(active + 端口监听, 5分钟窗口: 跨版本可能重下 .NET、大 mod 加载慢) + 失败自动回滚
-    task.state = 'restarting'; await sysctl('start');
+    task.state = 'restarting'; await sysctl('start', lang);
     task.state = 'healthcheck';
     if (!(await healthCheck(75))) {
       task.state = 'rolling-back';
-      await sysctl('stop').catch(() => {});
-      await restoreBody(bak).catch(() => {});
+      await sysctl('stop', lang).catch(() => {});
+      await restoreBody(bak, lang).catch(() => {});
       await fsp.writeFile(TML_VER_FILE, (local || '') + '\n').catch(() => {});
-      await sysctl('start').catch(() => {});
-      task.error = `升级到 ${tag} 后启动异常, 已回滚到 ${local || '旧版本'}`;
+      await sysctl('start', lang).catch(() => {});
+      task.error = T(lang, `升级到 ${tag} 后启动异常, 已回滚到 ${local || '旧版本'}`, `Startup failed after upgrading to ${tag}, rolled back to ${local || 'the previous version'}`);
       task.state = 'rolled-back'; return;
     }
     task.state = 'done';
@@ -1106,9 +1118,9 @@ app.post('/api/tmod/body/update', requireAuth, checkCsrf, (req, res) => {
     // 若已停服则尽力恢复: 有本体备份就回滚, 再起回旧版本, 避免留下停机状态
     try {
       if (stopped) {
-        if (bak) { await restoreBody(bak).catch(() => {}); await fsp.writeFile(TML_VER_FILE, (local || '') + '\n').catch(() => {}); }
-        await sysctl('start').catch(() => {});
-        task.error += '（已尝试恢复并重启旧版本）';
+        if (bak) { await restoreBody(bak, lang).catch(() => {}); await fsp.writeFile(TML_VER_FILE, (local || '') + '\n').catch(() => {}); }
+        await sysctl('start', lang).catch(() => {});
+        task.error += T(lang, '（已尝试恢复并重启旧版本）', ' (attempted to restore and restart the previous version)');
       }
     } catch { /* ignore */ }
   });
@@ -1131,12 +1143,12 @@ function execP(cmd, args, opts) {
 }
 
 // 安装前置检查: root / 必要命令 / 磁盘空间; 返回问题列表(空=通过)
-async function installPreflight() {
+async function installPreflight(lang = 'zh') {
   const problems = [];
-  if (typeof process.getuid === 'function' && process.getuid() !== 0) problems.push('面板需以 root 运行才能安装 systemd 服务');
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) problems.push(T(lang, '面板需以 root 运行才能安装 systemd 服务', 'The panel must run as root to install the systemd service'));
   for (const bin of ['systemctl', 'journalctl', 'tar', 'unzip', 'ss', 'curl']) {
     const r = await execP('which', [bin], { timeout: 5000 });
-    if (r.e) problems.push('缺少命令: ' + bin + '(请先用包管理器安装)');
+    if (r.e) problems.push(T(lang, '缺少命令: ' + bin + '(请先用包管理器安装)', 'Missing command: ' + bin + ' (please install it with your package manager first)'));
   }
   // 磁盘余量: 依次尝试 TMOD_DIR → 其父目录 → /
   for (const p of [TMOD_DIR, path.dirname(TMOD_DIR), '/']) {
@@ -1144,7 +1156,7 @@ async function installPreflight() {
     if (r.e) continue;
     const cols = (r.out.trim().split('\n').pop() || '').trim().split(/\s+/);
     const availKb = parseInt(cols[3], 10);
-    if (Number.isFinite(availKb) && availKb < INSTALL_MIN_DISK_KB) problems.push(`磁盘剩余不足 3GB(当前约 ${(availKb / 1048576).toFixed(1)}GB)`);
+    if (Number.isFinite(availKb) && availKb < INSTALL_MIN_DISK_KB) problems.push(T(lang, `磁盘剩余不足 3GB(当前约 ${(availKb / 1048576).toFixed(1)}GB)`, `Less than 3GB of disk space remaining (currently about ${(availKb / 1048576).toFixed(1)}GB)`));
     break;
   }
   return problems;
@@ -1213,8 +1225,8 @@ WantedBy=multi-user.target
 }
 
 // 安装 steamcmd(工坊模组功能需要; 可选): 装 32 位运行库 → 下载官方 tarball → 首跑自更新
-async function installSteamcmd() {
-  if (fs.existsSync(STEAMCMD)) return '已存在, 跳过';
+async function installSteamcmd(lang = 'zh') {
+  if (fs.existsSync(STEAMCMD)) return T(lang, '已存在, 跳过', 'Already installed, skipped');
   const dir = path.dirname(STEAMCMD);
   await fsp.mkdir(dir, { recursive: true });
   // steamcmd 是 32 位程序, 按包管理器尽力装运行库(失败不阻塞, 部分系统已自带)
@@ -1228,15 +1240,15 @@ async function installSteamcmd() {
   }
   const tmp = path.join(os.tmpdir(), 'steamcmd_linux.tar.gz');
   let lastErr = null, got = false;
-  for (const u of STEAMCMD_URLS) { try { await fetchToFile(u, tmp); got = true; break; } catch (e) { lastErr = e; } }
-  if (!got) throw new Error('steamcmd 下载失败: ' + (lastErr ? lastErr.message : ''));
+  for (const u of STEAMCMD_URLS) { try { await fetchToFile(u, tmp, undefined, lang); got = true; break; } catch (e) { lastErr = e; } }
+  if (!got) throw new Error(T(lang, 'steamcmd 下载失败: ' + (lastErr ? lastErr.message : ''), 'steamcmd download failed: ' + (lastErr ? lastErr.message : '')));
   const r = await execP('tar', ['xzf', tmp, '-C', dir], { timeout: 60000 });
   await fsp.rm(tmp, { force: true }).catch(() => {});
-  if (r.e) throw new Error('steamcmd 解压失败: ' + (r.err || r.e.message).slice(0, 200));
+  if (r.e) throw new Error(T(lang, 'steamcmd 解压失败: ' + (r.err || r.e.message).slice(0, 200), 'steamcmd extraction failed: ' + (r.err || r.e.message).slice(0, 200)));
   await fsp.chmod(STEAMCMD, 0o755).catch(() => {});
   // 首跑自更新(拉取 linux32 运行时, 可能较久)
   const first = await execP(STEAMCMD, ['+quit'], { timeout: 600000 });
-  if (first.e) throw new Error('steamcmd 首次运行失败(常见原因: 缺 32 位运行库): ' + (first.err || first.e.message).slice(0, 300));
+  if (first.e) throw new Error(T(lang, 'steamcmd 首次运行失败(常见原因: 缺 32 位运行库): ' + (first.err || first.e.message).slice(0, 300), 'steamcmd first run failed (common cause: missing 32-bit runtime libraries): ' + (first.err || first.e.message).slice(0, 300)));
   return 'ok';
 }
 
@@ -1248,20 +1260,21 @@ app.get('/api/tmod/setup-status', requireAuth, async (req, res) => {
     configExists: fs.existsSync(SERVERCONFIG),
     steamcmd: fs.existsSync(STEAMCMD),
     tmodDir: TMOD_DIR, service: TMOD_SERVICE, region: REGION,
-    problems: await installPreflight(),
+    problems: await installPreflight(req.lang),
   });
 });
 
 // 一键安装(异步任务, 轮询走 /api/workshop/task/:id):
 // preflight → 目录 → 取版本 → 下载 → 解压 → serverconfig → 启动脚本 → systemd 单元 → (可选)steamcmd → (可选)首启+长窗口健康检查
 app.post('/api/tmod/install', requireAuth, checkCsrf, (req, res) => {
+  const lang = req.lang;
   const b = req.body || {};
   // 幂等: 不硬性拒绝"已安装"。已装好本体的步骤会自动跳过, 从而支持"半安装态续跑"和"补装 steamcmd";
   // 想覆盖重装整体升级请用"本体一键升级"。
   const alreadyHasTml = fs.existsSync(path.join(TML_SERVER_DIR, 'tModLoader.dll'));
   // 参数校验(白名单, 全部有安全默认值)
   const worldname = String(b.worldname || 'World').trim();
-  if (!/^[A-Za-z0-9_\- ]{1,40}$/.test(worldname)) return res.status(400).json({ error: '世界名仅限字母/数字/空格/_-, 最长40' });
+  if (!/^[A-Za-z0-9_\- ]{1,40}$/.test(worldname)) return res.status(400).json({ error: T(lang, '世界名仅限字母/数字/空格/_-, 最长40', 'World name may contain only letters/digits/spaces/_-, max 40 characters') });
   const size = ['1', '2', '3'].includes(String(b.size)) ? String(b.size) : '2';
   const difficulty = ['0', '1', '2', '3'].includes(String(b.difficulty)) ? String(b.difficulty) : '0';
   let port = parseInt(b.port, 10); if (!(port >= 1 && port <= 65535)) port = 7777;
@@ -1278,9 +1291,9 @@ app.post('/api/tmod/install', requireAuth, checkCsrf, (req, res) => {
   const task = {
     taskId, kind: 'install', state: 'queued', error: null, warn: null, progress: null, version: null,
     steps: [
-      mkStep('preflight', '环境检查'), mkStep('dirs', '目录结构'), mkStep('download', '下载 tModLoader'),
-      mkStep('extract', '解压安装'), mkStep('config', '生成 serverconfig'), mkStep('unit', '注册 systemd 服务'),
-      mkStep('steamcmd', '安装 steamcmd'), mkStep('start', '首次启动'),
+      mkStep('preflight', T(lang, '环境检查', 'Environment check')), mkStep('dirs', T(lang, '目录结构', 'Directory structure')), mkStep('download', T(lang, '下载 tModLoader', 'Download tModLoader')),
+      mkStep('extract', T(lang, '解压安装', 'Extract and install')), mkStep('config', T(lang, '生成 serverconfig', 'Generate serverconfig')), mkStep('unit', T(lang, '注册 systemd 服务', 'Register systemd service')),
+      mkStep('steamcmd', T(lang, '安装 steamcmd', 'Install steamcmd')), mkStep('start', T(lang, '首次启动', 'First startup')),
     ],
   };
   wsTasks.set(taskId, task);
@@ -1290,7 +1303,7 @@ app.post('/api/tmod/install', requireAuth, checkCsrf, (req, res) => {
   wsChain = wsChain.then(async () => {
     task.state = 'running';
     await run('preflight', async () => {
-      const problems = await installPreflight();
+      const problems = await installPreflight(lang);
       if (problems.length) throw new Error(problems.join('; '));
     });
     await run('dirs', async () => {
@@ -1300,49 +1313,49 @@ app.post('/api/tmod/install', requireAuth, checkCsrf, (req, res) => {
     });
     if (alreadyHasTml) {
       // 本体已在: 跳过下载/解压(续跑或补装 steamcmd 场景)
-      step('download').state = 'skip'; step('download').info = '本体已安装, 跳过';
-      step('extract').state = 'skip'; step('extract').info = '本体已安装, 跳过';
+      step('download').state = 'skip'; step('download').info = T(lang, '本体已安装, 跳过', 'Engine already installed, skipped');
+      step('extract').state = 'skip'; step('extract').info = T(lang, '本体已安装, 跳过', 'Engine already installed, skipped');
     } else {
-      const tag = reqTag || (await fetchLatestRelease()).tag;
+      const tag = reqTag || (await fetchLatestRelease(lang)).tag;
       task.version = tag;
       const tmpZip = path.join(os.tmpdir(), `tModLoader-install-${taskId}.zip`);
       try {
         await run('download', async s => {
           task.progress = { pct: 0, done: 0, total: 0 };
-          const url = await downloadTmlZip(tag, tmpZip, p => { task.progress = p; });
+          const url = await downloadTmlZip(tag, tmpZip, p => { task.progress = p; }, lang);
           task.progress = null; s.info = tag + ' via ' + url.replace(/^https?:\/\/([^/]+).*/, '$1');
         });
         await run('extract', async () => {
-          await extractZip(tmpZip, TML_SERVER_DIR);
+          await extractZip(tmpZip, TML_SERVER_DIR, lang);
           await fsp.writeFile(TML_VER_FILE, tag + '\n');
         });
       } finally { await fsp.rm(tmpZip, { force: true }).catch(() => {}); }
     }
     await run('config', async s => {
-      if (fs.existsSync(SERVERCONFIG)) { s.state = 'skip'; s.info = '已存在, 未覆盖'; return; }
+      if (fs.existsSync(SERVERCONFIG)) { s.state = 'skip'; s.info = T(lang, '已存在, 未覆盖', 'Already exists, not overwritten'); return; }
       await fsp.writeFile(SERVERCONFIG, defaultServerConfig({ worldname, size, difficulty, port, maxplayers, motd, password }), 'utf8');
     });
     await run('unit', async () => {
       await fsp.writeFile(START_SH, startScriptContent(), { mode: 0o755 });
       await fsp.writeFile(TMOD_UNIT, unitContent(), 'utf8');
       const dr = await execP('systemctl', ['daemon-reload'], { timeout: 30000 });
-      if (dr.e) throw new Error('daemon-reload 失败');
+      if (dr.e) throw new Error(T(lang, 'daemon-reload 失败', 'daemon-reload failed'));
       const en = await execP('systemctl', ['enable', TMOD_SERVICE], { timeout: 30000 });
-      if (en.e) throw new Error('enable 失败: ' + (en.err || '').slice(0, 200));
+      if (en.e) throw new Error(T(lang, 'enable 失败: ' + (en.err || '').slice(0, 200), 'enable failed: ' + (en.err || '').slice(0, 200)));
     });
     await run('steamcmd', async s => {
-      if (!withSteamcmd) { s.state = 'skip'; s.info = '未安装(工坊下载不可用; 之后可在"添加模组"页点补装)'; return; }
-      s.info = await installSteamcmd();
+      if (!withSteamcmd) { s.state = 'skip'; s.info = T(lang, '未安装(工坊下载不可用; 之后可在"添加模组"页点补装)', 'Not installed (Workshop download unavailable; you can install it later from the "Add Mods" page)'); return; }
+      s.info = await installSteamcmd(lang);
     });
     await run('start', async s => {
-      if (!startAfter) { s.state = 'skip'; s.info = '用户选择稍后手动启动'; return; }
-      await sysctl('start');
+      if (!startAfter) { s.state = 'skip'; s.info = T(lang, '用户选择稍后手动启动', 'User chose to start manually later'); return; }
+      await sysctl('start', lang);
       // 首启要下载 .NET 运行时 + 自动生成世界, 用 10 分钟长窗口(150 轮 × 4s)
       task.state = 'healthcheck';
       if (!(await healthCheck(150))) {
-        task.warn = '服务已启动但健康检查未在 10 分钟内通过(首启下载 .NET/建图可能更久), 请到控制台看实时日志确认';
+        task.warn = T(lang, '服务已启动但健康检查未在 10 分钟内通过(首启下载 .NET/建图可能更久), 请到控制台看实时日志确认', 'The service started but the health check did not pass within 10 minutes (first startup may take longer to download .NET/generate the world); please check the live logs in the console to confirm');
         s.info = task.warn;
-      } else { s.info = '服务器已就绪, 端口已监听'; }
+      } else { s.info = T(lang, '服务器已就绪, 端口已监听', 'Server is ready and the port is listening'); }
     });
     task.state = 'done';
   }).catch(e => { task.state = 'failed'; task.progress = null; task.error = (e && e.message) ? e.message : String(e); });
@@ -1351,11 +1364,12 @@ app.post('/api/tmod/install', requireAuth, checkCsrf, (req, res) => {
 
 // 单独补装 steamcmd(已装好本体、但当初跳过 steamcmd 的用户用; 装完工坊下载功能即可用)
 app.post('/api/tmod/install-steamcmd', requireAuth, checkCsrf, (req, res) => {
-  if (fs.existsSync(STEAMCMD)) return res.status(400).json({ error: 'steamcmd 已安装' });
+  const lang = req.lang;
+  if (fs.existsSync(STEAMCMD)) return res.status(400).json({ error: T(lang, 'steamcmd 已安装', 'steamcmd is already installed') });
   const taskId = crypto.randomBytes(8).toString('hex');
   const task = { taskId, kind: 'steamcmd', state: 'queued', error: null, progress: null };
   wsTasks.set(taskId, task);
-  wsChain = wsChain.then(async () => { task.state = 'installing'; await installSteamcmd(); task.state = 'done'; })
+  wsChain = wsChain.then(async () => { task.state = 'installing'; await installSteamcmd(lang); task.state = 'done'; })
     .catch(e => { task.state = 'failed'; task.error = (e && e.message) ? e.message : String(e); });
   res.json({ taskId });
 });
@@ -1366,13 +1380,13 @@ app.post('/api/tmod/console', requireAuth, checkCsrf, async (req, res) => {
   if (typeof cmd !== 'string' || !cmd.trim() || cmd.length > 500 || /[\r\n]/.test(cmd)) return res.status(400).json({ error: 'bad command' });
   try {
     const st = await fsp.stat(CONSOLE_FIFO).catch(() => null);
-    if (!st || !st.isFIFO()) return res.status(400).json({ error: '控制台不可用: 需用面板安装向导生成的启动方式(panel-start.sh)运行服务' });
+    if (!st || !st.isFIFO()) return res.status(400).json({ error: T(req.lang, '控制台不可用: 需用面板安装向导生成的启动方式(panel-start.sh)运行服务', 'Console unavailable: the service must be run using the startup method generated by the install wizard (panel-start.sh)') });
     // O_NONBLOCK: 无读端(服务未运行)时立刻报 ENXIO 而不是挂起
     const fh = await fsp.open(CONSOLE_FIFO, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
     try { await fh.write(cmd.trim() + '\n'); } finally { await fh.close(); }
     res.json({ ok: true });
   } catch (e) {
-    res.status(500).json({ error: e.code === 'ENXIO' ? '服务器未运行(或正在启动), FIFO 暂无读端' : e.message });
+    res.status(500).json({ error: e.code === 'ENXIO' ? T(req.lang, '服务器未运行(或正在启动), FIFO 暂无读端', 'Server is not running (or is starting up); the FIFO currently has no reader') : e.message });
   }
 });
 
@@ -1402,14 +1416,14 @@ app.get('/api/tmod/modversions', requireAuth, async (req, res) => {
 });
 
 // 找某 mod 在工坊目录里要覆盖的版本子目录(最高 tML 版本子目录)
-async function workshopActiveDir(modName) {
+async function workshopActiveDir(modName, lang = 'zh') {
   const id = loadInstalled()[modName];
-  if (!id) throw new Error('installed.json 缺少 ' + modName + ' 的工坊ID');
+  if (!id) throw new Error(T(lang, 'installed.json 缺少 ' + modName + ' 的工坊ID', 'installed.json is missing the Workshop ID for ' + modName));
   const base = path.join(WORKSHOP_DIR, id);
   const subs = (await fsp.readdir(base, { withFileTypes: true })).filter(d => d.isDirectory()).map(d => d.name);
   const vers = subs.filter(s => /^[0-9]{4}\./.test(s)).sort(verCmp);
   const chosen = vers[vers.length - 1] || subs[0];
-  if (!chosen) throw new Error('工坊目录无版本子目录');
+  if (!chosen) throw new Error(T(lang, '工坊目录无版本子目录', 'No version subdirectory in the Workshop folder'));
   return path.join(base, chosen);
 }
 
@@ -1423,8 +1437,8 @@ app.post('/api/tmod/pin', requireAuth, checkCsrf, async (req, res) => {
     return res.status(400).json({ error: 'bad params' });
   const src = path.join(MODVERSIONS_DIR, mod, version + '.tmod');
   try {
-    if (!fs.existsSync(src)) return res.status(404).json({ error: '归档里无此版本' });
-    const dir = await workshopActiveDir(mod);
+    if (!fs.existsSync(src)) return res.status(404).json({ error: T(req.lang, '归档里无此版本', 'This version is not in the archive') });
+    const dir = await workshopActiveDir(mod, req.lang);
     await fsp.copyFile(src, path.join(dir, mod + '.tmod'));
     const pins = loadPins(); pins[mod] = version; savePins(pins);
     res.json({ ok: true, needRestart: true });
@@ -1438,7 +1452,7 @@ app.post('/api/tmod/unpin', requireAuth, checkCsrf, async (req, res) => {
   try {
     const vers = (await fsp.readdir(path.join(MODVERSIONS_DIR, mod))).filter(f => f.endsWith('.tmod')).map(f => f.slice(0, -5)).sort(verCmp);
     const latest = vers[vers.length - 1];
-    if (latest) { const dir = await workshopActiveDir(mod); await fsp.copyFile(path.join(MODVERSIONS_DIR, mod, latest + '.tmod'), path.join(dir, mod + '.tmod')); }
+    if (latest) { const dir = await workshopActiveDir(mod, req.lang); await fsp.copyFile(path.join(MODVERSIONS_DIR, mod, latest + '.tmod'), path.join(dir, mod + '.tmod')); }
     const pins = loadPins(); delete pins[mod]; savePins(pins);
     res.json({ ok: true, needRestart: true });
   } catch (e) { res.status(400).json({ error: e.message }); }
@@ -1469,7 +1483,7 @@ app.get('/api/fs/download', requireAuth, async (req, res) => {
   if (!fp) return res.status(400).json({ error: 'bad path' });
   try {
     const st = await fsp.stat(fp);
-    if (!st.isFile()) return res.status(400).json({ error: '不是文件' });
+    if (!st.isFile()) return res.status(400).json({ error: T(req.lang, '不是文件', 'Not a file') });
     res.download(fp, path.basename(fp));
   } catch (e) { res.status(404).json({ error: e.message }); }
 });
@@ -1479,8 +1493,8 @@ app.get('/api/fs/read', requireAuth, async (req, res) => {
   if (!fp) return res.status(400).json({ error: 'bad path' });
   try {
     const st = await fsp.stat(fp);
-    if (!st.isFile()) return res.status(400).json({ error: '不是文件' });
-    if (st.size > MAX_EDIT_BYTES) return res.status(413).json({ error: '文件过大, 不支持在线编辑(可直接下载)' });
+    if (!st.isFile()) return res.status(400).json({ error: T(req.lang, '不是文件', 'Not a file') });
+    if (st.size > MAX_EDIT_BYTES) return res.status(413).json({ error: T(req.lang, '文件过大, 不支持在线编辑(可直接下载)', 'File is too large for online editing (you can download it directly)') });
     res.json({ content: await fsp.readFile(fp, 'utf8') });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -1489,7 +1503,7 @@ app.post('/api/fs/write', requireAuth, checkCsrf, async (req, res) => {
   const fp = safeAbs(req.body && req.body.path);
   const content = req.body && req.body.content;
   if (!fp) return res.status(400).json({ error: 'bad path' });
-  if (isProtectedTarget(fp)) return res.status(403).json({ error: '该文件受保护, 不可编辑' });
+  if (isProtectedTarget(fp)) return res.status(403).json({ error: T(req.lang, '该文件受保护, 不可编辑', 'This file is protected and cannot be edited') });
   if (typeof content !== 'string') return res.status(400).json({ error: 'bad content' });
   try { await fsp.writeFile(fp, content, 'utf8'); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ error: e.message }); }
@@ -1505,7 +1519,7 @@ app.post('/api/fs/mkdir', requireAuth, checkCsrf, async (req, res) => {
 app.post('/api/fs/delete', requireAuth, checkCsrf, async (req, res) => {
   const fp = safeAbs(req.body && req.body.path);
   if (!fp || fp === '/') return res.status(400).json({ error: 'bad path' });
-  if (isProtectedTarget(fp)) return res.status(403).json({ error: '该文件受保护, 不可删除' });
+  if (isProtectedTarget(fp)) return res.status(403).json({ error: T(req.lang, '该文件受保护, 不可删除', 'This file is protected and cannot be deleted') });
   try { await fsp.rm(fp, { recursive: true, force: true }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -1514,13 +1528,14 @@ app.post('/api/fs/rename', requireAuth, checkCsrf, async (req, res) => {
   const from = safeAbs(req.body && req.body.from);
   const to = safeAbs(req.body && req.body.to);
   if (!from || !to || from === '/') return res.status(400).json({ error: 'bad path' });
-  if (isProtectedTarget(from) || isProtectedTarget(to)) return res.status(403).json({ error: '该文件受保护, 不可重命名/覆盖' });
+  if (isProtectedTarget(from) || isProtectedTarget(to)) return res.status(403).json({ error: T(req.lang, '该文件受保护, 不可重命名/覆盖', 'This file is protected and cannot be renamed/overwritten') });
   try { await fsp.rename(from, to); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ error: e.message }); }
 });
 
 // 上传(流式), 文件名只取 basename 防穿越
 app.post('/api/fs/upload', requireAuth, checkCsrf, (req, res) => {
+  const lang = req.lang;
   const dir = safeAbs(req.query.dir || '');
   if (!dir) return res.status(400).json({ error: 'bad dir' });
   let bb;
@@ -1530,17 +1545,17 @@ app.post('/api/fs/upload', requireAuth, checkCsrf, (req, res) => {
   const done = () => {
     if (finished && pending === 0) {
       if (failed) res.status(400).json({ error: failed });
-      else if (!had) res.status(400).json({ error: '无文件' });
+      else if (!had) res.status(400).json({ error: T(lang, '无文件', 'No file') });
       else res.json({ ok: true });
     }
   };
   bb.on('file', (field, file, info) => {
     had = true; pending++;
     const name = path.basename(info.filename || 'upload.bin');
-    if (isProtectedTarget(path.join(dir, name))) { failed = '目标文件受保护, 不可上传覆盖'; file.resume(); pending--; done(); return; }
+    if (isProtectedTarget(path.join(dir, name))) { failed = T(lang, '目标文件受保护, 不可上传覆盖', 'Target file is protected and cannot be overwritten by upload'); file.resume(); pending--; done(); return; }
     const ws = fs.createWriteStream(path.join(dir, name), { mode: 0o644 });
     file.pipe(ws);
-    file.on('limit', () => { failed = '文件超过大小上限'; ws.destroy(); });
+    file.on('limit', () => { failed = T(lang, '文件超过大小上限', 'File exceeds the size limit'); ws.destroy(); });
     ws.on('error', e => { failed = e.message; pending--; done(); });
     ws.on('close', () => { pending--; done(); });
   });
